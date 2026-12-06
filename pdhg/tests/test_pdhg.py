@@ -491,9 +491,12 @@ def test_simple_ruiz_preconditioning() -> None:
 
 
 def test_adaptive_step_calculation() -> None:
-    # Construct a really simple lp,
-    # minimize 0, x <= 1.
-    # Say we choose primal weight 1, we should see that a
+    """An oversized trial must be rejected and retried from the same point.
+
+    Minimize 0 with x <= 1 and free x. Start at (x, y) = (0, 1), with
+    omega = 1 and eta = 10. The initial y is outside its nonpositive dual
+    domain, which is allowed for this trial; the dual update projects it.
+    """
     problem = lp_problem.BoundedFormLP(
         constraint_matrix=np.array([[1.0]]),
         objective=np.array([0.0]),
@@ -502,23 +505,20 @@ def test_adaptive_step_calculation() -> None:
         variable_lower=np.array([-np.inf]),
         variable_upper=np.array([np.inf]),
     )
-    # solver = pdlp.PdlpSolver()
-    # (x,y) = solver.solve(problem, start_solution=(np.array([2.0]),np.array([2.0])), max_iterations=100)
-    # assert x[0] <= 1.0
-    # Take the point (x=0.0, y=1.0)
-    # The set \mathcal{X} is all of R so
-    # x' <- 10 * y = 10.0    (I have simplified the algorithm equations with ones and zeros inserted where they belong)
-    # y' <- y - 20x' - 10*max(-1, y/10 - 2x') = 1 - 200 - max(-1, -19.9) = -199 - (-1) = -198
-    # Omega norm is sqrt(10^2 + 198^2) ~ 198.25
-    # Condition is eta_bar = -198.25 / ((-199) * 1 * (10)) ~ 19.8
-    # Now, eta_bar is certainly not smaller than eta which is 10, so we should expect
-    # a smaller step size to emerge from the adaptive step
-    # The step size should be smaller that that which it, obviously, is not.
-    # This we expect to see a smaller stepsize than one after one step
+    # Since X = R, x' = 0 - 10*(0 - 1) = 10.
+    # y_hat = 1 - 10*(2*10 - 0) = -199.
+    # Project y_hat/10 = -19.9 onto [-row_upper, -row_lower] = [-1, inf):
+    # y' = -199 - 10*(-1) = -189 (retain the factor 10 on the projection).
+    # Thus dx = 10 and dy = -189 - 1 = -190, not y' itself.
+    # Squared weighted movement M = 10^2 + (-190)^2 = 36200.
+    # Interaction C = -2*dy*A*dx = -2*(-190)*1*10 = 3800.
+    # eta_bar = M/C = 181/19 ~= 9.5263 < 10, so reject this first trial.
+    # We expect a smaller accepted eta, not necessarily eta < 1: the bound
+    # depends on the new trial's movement and is recomputed on every retry.
     step_size_params = pdhg_tools.PdhgStepSizeParameters(
         primal_weight=1.0, step_size=10.0
     )
-    (_x, _y), step_size_used, _prediction = pdhg_tools.adaptive_pdhg_step(
+    (x, y), step_size_used, prediction = pdhg_tools.adaptive_pdhg_step(
         problem=problem,
         step_size_parameters=step_size_params,
         x=np.array([0.0]),
@@ -526,4 +526,35 @@ def test_adaptive_step_calculation() -> None:
         iteration=1,
         logging=True,
     )
-    assert step_size_used.step_size < step_size_params.step_size
+    assert 0 < step_size_used.step_size < step_size_params.step_size
+    assert np.isfinite(prediction.step_size) and prediction.step_size > 0
+    # Verify the returned point is a trial from the unchanged original start.
+    eta = step_size_used.step_size
+    np.testing.assert_allclose(x, [eta])
+    np.testing.assert_allclose(y, [min(0.0, 1.0 + eta * (1.0 - 2.0 * eta))])
+    dx, dy = float(x[0]), float(y[0] - 1.0)
+    assert eta * (-2.0 * dy * dx) <= dx**2 + dy**2 + 1e-12
+
+
+@pytest.mark.parametrize("num_rows", [0, 1, 3])
+@pytest.mark.parametrize("precondition", [False, True])
+def test_zero_matrix_has_finite_initial_step(num_rows: int, precondition: bool) -> None:
+    """Zero rows add no coupling: min x on [0, 1] has optimum x=0.
+
+    Include empty and nonempty zero matrices. Floating-point errors are raised
+    so an infinite step cannot pass unnoticed even if projection clips x.
+    """
+    problem = lp_problem.BoundedFormLP(
+        constraint_matrix=np.zeros((num_rows, 1)),
+        objective=np.ones(1),
+        row_lower=np.full(num_rows, -np.inf),
+        row_upper=np.full(num_rows, np.inf),
+        variable_lower=np.zeros(1),
+        variable_upper=np.ones(1),
+    )
+    with np.errstate(divide="raise", invalid="raise", over="raise"):
+        x, y = pdlp.PdlpSolver(apply_preconditioning=precondition).solve(
+            problem, (np.ones(1), np.zeros(num_rows)), max_iterations=100
+        )
+    np.testing.assert_allclose(x, [0.0], atol=1e-8)
+    np.testing.assert_allclose(y, np.zeros(num_rows), atol=1e-8)

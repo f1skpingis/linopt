@@ -247,8 +247,7 @@ def adaptive_pdhg_step(
     if logging:
         logger.info("Iteration    eta    eta_prime    done")
 
-    adaptive_algo_it = 0
-    while adaptive_algo_it < max_iterations:
+    for adaptive_algo_it in range(max_iterations):
         x_prime = primal_update(
             problem, problem.lin_op_a, x, y, step_size_parameters.primal_step_size
         )
@@ -295,6 +294,5 @@ def adaptive_pdhg_step(
         step_size_parameters = PdhgStepSizeParameters(
             primal_weight=step_size_parameters.primal_weight, step_size=step_size_prime
         )
-        max_iterations -= 1
 
     raise RuntimeError("Adaptive step hit max iteration limit.")

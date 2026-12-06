@@ -90,10 +90,14 @@ class PdlpSolver:
             pdhg_tools.finite_row_bounds_norm(preconditioned_problem),
         )
 
+        # The maximum magnitude is zero exactly when A has no nonzero entries.
+        # initial=0 also covers empty matrices. With no primal-dual coupling,
+        # use a finite positive step rather than dividing by zero.
+        max_coefficient_magnitude = float(
+            np.max(np.abs(preconditioned_problem.constraint_matrix), initial=0.0)
+        )
         step_size = (
-            1.0 / np.max(np.abs(preconditioned_problem.constraint_matrix))
-            if preconditioned_problem.constraint_matrix.size != 0
-            else 1.0
+            1.0 / max_coefficient_magnitude if max_coefficient_magnitude > 0 else 1.0
         )
         step_size_parameters = pdhg_tools.PdhgStepSizeParameters(
             primal_weight=primal_weight, step_size=step_size
